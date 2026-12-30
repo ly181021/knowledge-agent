@@ -10,7 +10,7 @@ import { observabilityApi, type SessionListRes, type MetricsData } from '@/api/o
 
 const router = useRouter()
 const sessions = ref<SessionListRes>({ page: 1, size: 20, total: 0, items: [] })
-const metrics = ref<MetricsData>({ tokenTrend: [], topHitDocuments: [], modeDistribution: [] })
+const metrics = ref<MetricsData>({ tokenTrend: [], peak: null, topHitDocuments: [], modeDistribution: [] })
 
 // 会话列表筛选
 const filter = ref({ keyword: '', mode: '', dateRange: null as [Date, Date] | null })
@@ -21,8 +21,6 @@ const size = ref(20)
 const kpi = computed(() => {
   const trend = metrics.value.tokenTrend ?? []
   const totalTokens = trend.reduce((s, d) => s + d.tokens, 0)
-  const totalQps = trend.reduce((s, d) => s + d.qps, 0)
-  const avgLatency = totalQps > 0 ? (totalTokens / totalQps) : 0
   // 检索模式占比
   const modes = metrics.value.modeDistribution ?? []
   const retrievalCount = modes.find((m) => m.mode === 'RETRIEVAL')?.count ?? 0
@@ -30,7 +28,6 @@ const kpi = computed(() => {
   const retrievalRate = Math.round((retrievalCount / totalModeCount) * 100)
   return {
     sessions: sessions.value.total,
-    avgLatency: avgLatency.toFixed(1),
     totalTokens,
     retrievalRate,
   }

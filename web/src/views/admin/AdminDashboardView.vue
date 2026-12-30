@@ -1,10 +1,10 @@
 <script setup lang="ts">
 /**
  * AdminDashboardView —— 运营总览
- * 3 张 ECharts 图 + 时间范围选择器 + 柱状钻取抽屉 + 顶部数字卡片（总文档数/已索引数/总会话数/近 7 天 Token）
+ * 3 张 ECharts 图 + 时间范围选择器 + 柱状钻取抽屉 + 顶部数字卡片（总文档数/已索引数/总会话数/近 7 天 Token/峰值 QPS）
  * 复用 observabilityApi.getMetrics + documentApi.list，不新建后端接口
  */
-import { ref, onMounted } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   observabilityApi,
@@ -18,7 +18,7 @@ import PieChart from '@/components/charts/PieChart.vue'
 
 const router = useRouter()
 const loading = ref(false)
-const metrics = ref<MetricsData>({ tokenTrend: [], topHitDocuments: [], modeDistribution: [] })
+const metrics = ref<MetricsData>({ tokenTrend: [], peak: null, topHitDocuments: [], modeDistribution: [] })
 
 // 时间范围选择器
 const range = ref<'7d' | '30d' | 'all'>('7d')
@@ -28,6 +28,9 @@ const totalDocs = ref(0)
 const indexedDocs = ref(0)
 const totalSessions = ref(0)
 const tokens7d = ref(0)
+
+// 峰值卡：所选范围内最忙的一分钟的问答数 ÷ 60，跟随右上角的时间范围；没有问答时显示 -
+const peakText = computed(() => (metrics.value.peak ? metrics.value.peak.qps.toFixed(2) : '-'))
 
 // 钻取抽屉
 const drawerVisible = ref(false)
@@ -119,12 +122,16 @@ onMounted(() => {
         <div class="stat-value">{{ tokens7d.toLocaleString() }}</div>
         <div class="stat-label">近 7 天 Token</div>
       </el-card>
+      <el-card class="stat-card">
+        <div class="stat-value">{{ peakText }}</div>
+        <div class="stat-label">峰值 QPS</div>
+      </el-card>
     </div>
 
     <!-- 图表区 -->
     <div v-loading="loading" class="charts-row">
       <el-card class="chart-card">
-        <template #header>Token / QPS 趋势</template>
+        <template #header>Token / 问答量趋势</template>
         <LineChart :data="metrics.tokenTrend" />
       </el-card>
       <el-card class="chart-card">

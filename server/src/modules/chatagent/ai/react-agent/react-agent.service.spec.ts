@@ -3,7 +3,7 @@
  * 用 jest.mock('ai') 拦截 streamText，捕获 options 断言（不依赖真模型决策）：
  * 1. 工具注册：knowledgeSearch + webSearch + maxSteps=8
  * 2. 熔断触发：onStepFinish 累计超 MAX_TOOL_CALLS 抛错
- * 3. usage 累计：各步 usage 求和传给 onFinish（v4 onFinish usage 只含最后一步）
+ * 3. usage 透传与 toolCalls 累计：onFinish 的 usage 已是多步累计值，原样传给收尾回调；各步工具调用汇总成全量
  * 4. executor 转发：ReactAgentExecutor.stream 委托 ReactAgentService.stream + systemSuffix 语义
  */
 jest.mock('ai', () => ({ streamText: jest.fn() }))
@@ -96,21 +96,63 @@ describe('ReactAgentService', () => {
     ).rejects.toThrow(`工具调用超限（单轮上限 ${MAX_TOOL_CALLS} 次），已熔断`)
   })
 
-  it('usage 累计：onFinish 收到各步 usage 之和（v4 onFinish usage 只含最后一步）', async () => {
+  it('usage 透传：onFinish 的累计用量原样传给收尾回调，不叠加各步用量', async () => {
     const { service } = makeService()
     const deps = makeDeps()
     await service.stream(ctx as never, deps as never)
     const opts = streamTextMock.mock.calls[0][0]
 
+    // 没经过 onStepFinish：usage 也原样传过去
+    await opts.onFinish({
+      text: '回答一',
+      usage: { promptTokens: 7, completionTokens: 3, totalTokens: 10 },
+      toolCalls: [],
+    })
+
+    expect(deps.onFinish).toHaveBeenLastCalledWith(
+      '回答一',
+      { promptTokens: 7, completionTokens: 3, totalTokens: 10 },
+      [],
+    )
+
+    // 两步用量之和与 onFinish 给出的累计值相同，若再叠加会翻倍
     await opts.onStepFinish({ toolCalls: [], usage: { promptTokens: 10, completionTokens: 5, totalTokens: 15 } })
     await opts.onStepFinish({ toolCalls: [], usage: { promptTokens: 20, completionTokens: 10, totalTokens: 30 } })
+    await opts.onFinish({
+      text: '回答二',
+      usage: { promptTokens: 30, completionTokens: 15, totalTokens: 45 },
+      toolCalls: [],
+    })
 
-    await opts.onFinish({ text: '回答内容', toolCalls: [] })
+    expect(deps.onFinish).toHaveBeenLastCalledWith(
+      '回答二',
+      { promptTokens: 30, completionTokens: 15, totalTokens: 45 },
+      [],
+    )
+  })
+
+  it('toolCalls 累计：各步工具调用汇总成全量传给收尾回调', async () => {
+    const { service } = makeService()
+    const deps = makeDeps()
+    await service.stream(ctx as never, deps as never)
+    const opts = streamTextMock.mock.calls[0][0]
+
+    const search = { toolName: 'knowledgeSearch', args: { query: '报销' } }
+    const web = { toolName: 'webSearch', args: { query: '今天天气' } }
+    await opts.onStepFinish({ toolCalls: [search], usage: { totalTokens: 1 } })
+    await opts.onStepFinish({ toolCalls: [web], usage: { totalTokens: 1 } })
+
+    // onFinish 的 toolCalls 只含最后一步，收尾回调拿到的仍是两步的全量
+    await opts.onFinish({
+      text: '回答内容',
+      usage: { promptTokens: 0, completionTokens: 0, totalTokens: 2 },
+      toolCalls: [web],
+    })
 
     expect(deps.onFinish).toHaveBeenCalledWith(
       '回答内容',
-      { promptTokens: 30, completionTokens: 15, totalTokens: 45 },
-      [],
+      { promptTokens: 0, completionTokens: 0, totalTokens: 2 },
+      [search, web],
     )
   })
 

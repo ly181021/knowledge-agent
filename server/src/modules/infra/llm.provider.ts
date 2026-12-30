@@ -1,11 +1,17 @@
 /**
  * LLM Provider —— OpenAI 兼容模型接入
  * 从 env 读 LLM_BASE_URL / LLM_KEY / LLM_MODEL / EMBEDDING_MODEL 构造 provider，换模型只需改环境变量
+ * 嵌入模型可以单独配 EMBEDDING_BASE_URL / EMBEDDING_KEY（对话服务不提供嵌入模型，或嵌入指向本地 Ollama 时用），不配沿用对话模型的
  */
 import { Injectable, OnModuleInit, Logger } from '@nestjs/common'
 import { ConfigService } from '@nestjs/config'
 import { createOpenAI } from '@ai-sdk/openai'
 import type { LanguageModel, EmbeddingModel } from 'ai'
+
+/** 读可选的字符串配置：没配或只填了空白时取 fallback */
+function optionalConfig(config: ConfigService, name: string, fallback: string): string {
+  return config.get<string>(name)?.trim() || fallback
+}
 
 @Injectable()
 export class LlmService implements OnModuleInit {
@@ -46,9 +52,31 @@ export class LlmService implements OnModuleInit {
 
     const openai = createOpenAI({ baseURL, apiKey, fetch: customFetch })
     this.chatModel = openai.chat(chatModelName)
-    this.embeddingModel = openai.embedding(embeddingModelName)
 
-    this.logger.log(`LLM provider ready: baseURL=${baseURL} chat=${chatModelName} embedding=${embeddingModelName}`)
+    // 嵌入模型单独建一个客户端：地址可以与对话模型不同，不配则沿用对话模型的地址
+    const embeddingBaseURL = optionalConfig(this.config, 'EMBEDDING_BASE_URL', baseURL)
+    // 密钥优先用 EMBEDDING_KEY：同一个服务也可能给对话和嵌入发不同的密钥，权限不一样
+    let embeddingApiKey = optionalConfig(this.config, 'EMBEDDING_KEY', '')
+    if (!embeddingApiKey) {
+      if (embeddingBaseURL === baseURL) {
+        // 没配嵌入密钥、地址又相同，才沿用对话模型的密钥
+        embeddingApiKey = apiKey
+      } else {
+        // 地址不同时不沿用 LLM_KEY：那是对话服务的密钥，不能发给另一个服务商
+        this.logger.warn(
+          'EMBEDDING_BASE_URL 已单独配置但 EMBEDDING_KEY 为空：嵌入请求不带密钥，多数服务商会拒绝；' +
+            'Ollama 这类不校验密钥的服务可填任意值'
+        )
+      }
+    }
+    // 不套上面的 customFetch：enable_thinking 是给对话模型的，嵌入服务未必认这个参数
+    this.embeddingModel = createOpenAI({ baseURL: embeddingBaseURL, apiKey: embeddingApiKey }).embedding(
+      embeddingModelName
+    )
+
+    this.logger.log(
+      `LLM provider ready: baseURL=${baseURL} chat=${chatModelName} embedding=${embeddingModelName}@${embeddingBaseURL}`
+    )
   }
 
   getModelName(): string {

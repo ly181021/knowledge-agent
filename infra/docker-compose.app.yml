@@ -16,6 +16,11 @@
 #   Kafka 双 listener：宿主机走 EXTERNAL(29092)，容器内走 INTERNAL(9092)。
 #   详见 docker-compose.yml 的 kafka 服务注释。
 
+# 两个容器共用中间件配置。凭据含 URL 保留字符时可指定已编码的完整容器连接串。
+x-database-env: &database-env
+  DATABASE_URL: ${DOCKER_DATABASE_URL:-mysql://${MYSQL_USER:-knowledgeagent}:${MYSQL_PASSWORD:-knowledgeagent123}@mysql:3306/${MYSQL_DATABASE:-knowledgeagent}}
+  PG_URL: ${DOCKER_PG_URL:-postgresql://${POSTGRES_USER:-knowledgeagent}:${POSTGRES_PASSWORD:-knowledgeagent123}@postgres:5432/${POSTGRES_DB:-knowledgeagent}}
+
 services:
   # ---------- DB 初始化（一次性任务，类比现有 minio-init）----------
   # 串行执行：prisma migrate deploy（MySQL，幂等）→ pgvector 建表（PG，幂等）→ 可选 seed
@@ -32,24 +37,27 @@ services:
     env_file:
       - ../server/.env          # 读 LLM_KEY / JWT_SECRET / SEED_ADMIN_* 等
     environment:
-      # 覆盖为容器服务名（env_file 里是 localhost）
-      DATABASE_URL: mysql://knowledgeagent:knowledgeagent123@mysql:3306/knowledgeagent
-      PG_URL: postgresql://knowledgeagent:knowledgeagent123@postgres:5432/knowledgeagent
+      <<: *database-env
       TZ: Asia/Shanghai
       # seed 总开关：首次部署设 true 建首个 admin，之后设 false（默认）
       SEED_ENABLED: ${SEED_ENABLED:-false}
-    # 串行：migrate → pgvector → seed（seed 由 SEED_ENABLED 控制，失败不影响前两步）
-    # migrate deploy 幂等跑 3 个 migration；pgvector.sql 全 IF NOT EXISTS；seed.ts 用 upsert
-    command: >
-      sh -c "pnpm prisma migrate deploy &&
-             node prisma/run-pgvector.js &&
-             ( [ \"$SEED_ENABLED\" = \"true\" ] && pnpm prisma db seed || true )"
+    # 由容器内的 shell 读取开关。任一步失败均阻止后端启动。
+    command:
+      - sh
+      - -ec
+      - |
+        pnpm prisma migrate deploy
+        node prisma/run-pgvector.js
+        if [ "$$SEED_ENABLED" = "true" ]; then
+          pnpm prisma db seed
+        fi
     restart: "no"               # 一次性任务，失败不重启（server 会因依赖未完成而等待）
 
   # ---------- 后端（NestJS）----------
   server:
     build:
-      context: ../server        # 默认 target=runner
+      context: ../server
+      target: runner
     container_name: knowledge-agent-server
     depends_on:
       server-init:
@@ -58,14 +66,13 @@ services:
         condition: service_healthy
       kafka:
         condition: service_healthy
-      minio:
-        condition: service_healthy
+      minio-init:
+        condition: service_completed_successfully   # 等待应用使用的存储桶建好
     env_file:
       - ../server/.env
     environment:
-      # 连接覆盖（容器服务名）
-      DATABASE_URL: mysql://knowledgeagent:knowledgeagent123@mysql:3306/knowledgeagent
-      PG_URL: postgresql://knowledgeagent:knowledgeagent123@postgres:5432/knowledgeagent
+      <<: *database-env
+      APP_PORT: 3000                        # 与 nginx 上游和容器端口一致
       REDIS_HOST: redis
       KAFKA_BROKERS: kafka:9092          # 容器内走 INTERNAL listener（宿主机才是 29092）
       MINIO_ENDPOINT: minio

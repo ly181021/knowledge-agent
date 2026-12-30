@@ -33,8 +33,8 @@ export class KeywordChannel implements RetrievalChannel {
     await client.connect()
     try {
       const hasDocFilter = filterDocIds && filterDocIds.length > 0
-      // document_id 是 uuid 列，参数数组必须 cast uuid[]（否则报 operator does not exist: uuid = text）
-      const docFilter = hasDocFilter ? 'AND document_id = ANY($3::uuid[])' : ''
+      // 文档 ID 按列类型推断参数数组，排除的切块主键仍按 uuid 绑定。
+      const docFilter = hasDocFilter ? 'AND document_id = ANY($3)' : ''
       const tokens = tokenize(question)
 
       // 1. 主查 tsv_zh（中文分词；纯停用词输入 tokens 为空 → 跳过主查直接回退 tsv）
@@ -58,7 +58,7 @@ export class KeywordChannel implements RetrievalChannel {
                                  ts_rank(tsv, plainto_tsquery('simple', $1)) AS rank_score
                           FROM document_chunks_vec
                           WHERE tsv @@ plainto_tsquery('simple', $1)
-                            AND id <> ALL($3::uuid[]) ${docFilter ? 'AND document_id = ANY($4::uuid[])' : ''}
+                            AND id <> ALL($3::uuid[]) ${hasDocFilter ? 'AND document_id = ANY($4)' : ''}
                           ORDER BY rank_score DESC
                           LIMIT $2`
         const tsvParams = hasDocFilter

@@ -1,6 +1,32 @@
 import { TraceRecorder } from './trace-recorder'
 import type { PrismaService } from '@/prisma/prisma.service'
 import type { ProgressEvent } from '@/modules/chatagent/ai/progress-emitter'
+import type { ScopeRouteReason } from '@/modules/chatagent/ai/preparation/scope-routing'
+
+describe('TraceRecorder.recordScopeRoute', () => {
+  it.each<[ScopeRouteReason, string]>([
+    ['SHORT_QUERY', 'LOW_CONFIDENCE'],
+    ['WEAK_MATCH', 'LOW_CONFIDENCE'],
+    ['UNCOVERED_SUBQUERY', 'LOW_CONFIDENCE'],
+    ['NO_CATALOG', 'FULL'],
+    ['NO_CANDIDATES', 'FULL'],
+    ['NO_REDUCTION', 'FULL'],
+    ['ROUTE_ERROR', 'FAILED'],
+  ])('自动评估走全库时仍按原因 %s 写入 %s', async (reason, status) => {
+    const createTrace = jest.fn().mockResolvedValue({})
+    const recorder = new TraceRecorder({ knowledgeRouteTrace: { create: createTrace } } as never)
+    await recorder.recordScopeRoute('e1', 's1', '报销', '差旅报销', {
+      applied: false, reason, confidence: 0, scopeScores: [], matchedKeywords: [], durationMs: 0,
+    })
+    expect(createTrace).toHaveBeenCalledTimes(1)
+    expect(createTrace).toHaveBeenCalledWith({
+      data: {
+        type: 'primary', traceId: 'e1', sessionId: 's1', question: '报销', rewriteQuestion: '差旅报销',
+        status, confidence: 0, scopeScores: [],
+      },
+    })
+  })
+})
 
 describe('TraceRecorder.recordStage', () => {
   it('正常事件：写 TraceStage，state=done，payload 存 output', async () => {

@@ -3,8 +3,9 @@
  * RAG 知识问答：加载历史记忆 + RAG 双通道检索 + 组装证据/引用
  * 透传 subQuestions 给 RagService 做多子问题并行检索
  */
-import { Injectable, Inject, Logger } from '@nestjs/common'
+import { BadRequestException, Injectable, Inject, Logger } from '@nestjs/common'
 import { RagService } from '@/modules/chatagent/rag/rag.service'
+import type { RetrievalOptions } from '@/modules/chatagent/rag/rag.types'
 import type { ChatMemory } from '@/modules/chatagent/memory/chat-memory'
 import { ChatQueryMode } from '@/common/enums/chat-query-mode'
 import type { ConversationExecutionPlan, ExecutorContext } from '../execution-plan'
@@ -23,22 +24,17 @@ export class RetrievalExecutor {
     plan: ConversationExecutionPlan,
     emitter: ProgressEmitter = new NoopProgressEmitter(),
   ): Promise<ExecutorContext> {
+    const options = this.selectRetrievalOptions(plan)
     // 1. 加载历史记忆（摘要 + 滑窗）
     const history = await this.memory.load(plan.sessionId)
 
     // 2. RAG 检索（双通道 + RRF，支持子问题并行）
-    //    DOCUMENT 模式：限定在用户选中的单文档内检索
-    const documentIds =
-      plan.chatMode === ChatQueryMode.DOCUMENT && plan.selectedDocumentId ? [plan.selectedDocumentId] : undefined
-    const { evidence, citations, channels, results } = await this.rag.retrieve(
-      plan.rewritten,
-      plan.subQuestions,
-      { documentIds },
-    )
+    const ragResult = await this.rag.retrieve(plan.rewritten || plan.question, plan.subQuestions, options)
+    const { evidence, citations, channels, results } = ragResult
 
     this.logger.log(
       `retrieval prepare: history=${history.length} citations=${citations.length}` +
-        (documentIds ? ` docScope=${documentIds[0]}` : ''),
+        (options.documentIds ? ` 候选文档数=${options.documentIds.length}` : ''),
     )
 
     // 3. emit retrieval 事件：通道召回 + 融合结果 + topK
@@ -51,6 +47,9 @@ export class RetrievalExecutor {
       })),
       fusedCount: results.length,
       topK: citations.length,
+      fallback: ragResult.fallback,
+      fallbackQuestionIndexes: ragResult.fallbackQuestionIndexes,
+      durationMs: ragResult.durationMs,
     })
 
     // 4. 组装 systemSuffix
@@ -67,6 +66,18 @@ export class RetrievalExecutor {
       ragChannels: channels,
       ragResults: results,
     }
+  }
+
+  private selectRetrievalOptions(plan: ConversationExecutionPlan): RetrievalOptions {
+    if (plan.chatMode === ChatQueryMode.DOCUMENT) {
+      if (!plan.selectedDocumentId) throw new BadRequestException('当前文档问答模式下必须指定 selectedDocumentId')
+      return { documentIds: [plan.selectedDocumentId] }
+    }
+    const decision = plan.scopeRoute
+    if (plan.chatMode === ChatQueryMode.AUTO_DOCUMENT && decision?.applied && decision.documentIds?.length) {
+      return { documentIds: decision.documentIds, allowScopeFallback: true }
+    }
+    return { documentIds: undefined }
   }
 
   /**

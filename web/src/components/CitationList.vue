@@ -29,7 +29,7 @@ function parseCitationRefs(text: string): Set<number> | null {
   return refs.size > 0 ? refs : null
 }
 
-const citations = ref<Citation[]>([])
+const citations = ref<(Citation & { citationNumber: number })[]>([])
 
 // 同时监听 data（引用帧到达）与 content（流式输出中角标逐步出现）
 watch(
@@ -40,10 +40,13 @@ watch(
     const parts = Array.isArray(val) ? val : [val]
     for (const p of parts) {
       if (p && typeof p === 'object' && (p as { type?: string }).type === 'citations') {
-        const all = (p as { value: Citation[] }).value ?? []
+        const sources = (p as { value: Citation[] }).value ?? []
+        const numberedCitations = sources.map((citation, index) => ({ ...citation, citationNumber: index + 1 }))
         const refs = props.content ? parseCitationRefs(props.content) : null
-        const filtered = refs ? all.filter((_, i) => refs.has(i + 1)) : all
-        citations.value = filtered.length > 0 || !refs ? filtered : all
+        const filtered = refs
+          ? numberedCitations.filter(citation => refs.has(citation.citationNumber))
+          : numberedCitations
+        citations.value = filtered.length ? filtered : numberedCitations
       }
     }
   },
@@ -56,8 +59,8 @@ const hasCitations = computed(() => citations.value.length > 0)
 <template>
   <div v-if="hasCitations" class="citations">
     <div class="title">📎 引用来源</div>
-    <div v-for="(c, i) in citations" :key="c.chunkId" class="citation-item">
-      <span class="badge">{{ i + 1 }}</span>
+    <div v-for="c in citations" :key="c.chunkId" class="citation-item">
+      <span class="badge">{{ c.citationNumber }}</span>
       <span class="content">{{ c.content.slice(0, 120) }}{{ c.content.length > 120 ? '...' : '' }}</span>
     </div>
   </div>

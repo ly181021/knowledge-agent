@@ -23,8 +23,6 @@ async function main() {
 
   // eslint-disable-next-line no-console
   console.log(`✅ seeded admin: ${user.username} (id: ${user.id})`)
-  // eslint-disable-next-line no-console
-  console.log(`   账号: ${username} / 密码: ${password}`)
 }
 
 main()

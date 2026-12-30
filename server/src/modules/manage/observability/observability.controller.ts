@@ -18,13 +18,14 @@ export class ObservabilityController {
   @Get('metrics')
   @ApiOperation({ summary: '看板聚合指标' })
   async metrics(@Query('range') range?: string) {
-    const days = range === '7d' ? 7 : range === '30d' ? 30 : 9999 // all / 其他 → 全部
-    const [tokenTrend, topHitDocuments, modeDistribution] = await Promise.all([
+    const days = range === '7d' ? 7 : range === '30d' ? 30 : null // all / 其他 → 全部
+    const [tokenTrend, peak, topHitDocuments, modeDistribution] = await Promise.all([
       this.metricsService.tokenTrend(days),
+      this.metricsService.peakStat(days),
       this.metricsService.topHitDocuments(),
       this.metricsService.modeDistribution(),
     ])
-    return { tokenTrend, topHitDocuments, modeDistribution }
+    return { tokenTrend, peak, topHitDocuments, modeDistribution }
   }
 
   @Get('sessions')

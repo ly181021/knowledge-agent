@@ -35,20 +35,21 @@ export function toMemoryMessage(m: Message): ChatMemoryMessage {
 export const MAX_RECENT_CHARS = 2200
 
 /**
- * 按字符预算截断消息列表（最近消息优先，靠前消息完整保留，超预算的最后一条按字符截断保留开头）
+ * 按字符预算截断消息列表：从最新一条往前累计，预算内的完整保留，超预算的那条只留开头，更旧的丢弃
  * 入参须为正序（最早在前）；返回同样正序
  */
 export function trimToChars(msgs: Message[], maxChars = MAX_RECENT_CHARS): Message[] {
-  let total = 0
   const out: Message[] = []
-  for (const m of msgs) {
+  let total = 0
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const m = msgs[i]
     const len = m.content.length
     if (total + len > maxChars) {
       const remaining = maxChars - total
-      if (remaining > 0) out.push({ ...m, content: m.content.slice(0, remaining) })
+      if (remaining > 0) out.unshift({ ...m, content: m.content.slice(0, remaining) })
       break
     }
-    out.push(m)
+    out.unshift(m)
     total += len
   }
   return out

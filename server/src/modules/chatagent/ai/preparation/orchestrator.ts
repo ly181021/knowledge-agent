@@ -3,15 +3,14 @@
  * 五步责任链：rewrite → subQuestion → scopeShrink → clarification → route
  * - rewrite：LLM 改写口语化问题为检索关键词（有跳过条件）
  * - subQuestion：LLM 拆分多意图问题为子问题（有跳过条件）
- * - scopeShrink：当前空操作（无 Scope/Topic 数据）
+ * - scopeShrink：自动问答按原题、目录和文档画像计算候选范围
  * - clarification：规则判断（问题太短 → CLARIFICATION）
  * - route：按 chatMode 分流（OPEN_CHAT → REACT_AGENT，其余 → RETRIEVAL）
  * chatMode（用户侧问答模式）分流规则：
- * - OPEN_CHAT      → REACT_AGENT（开放式提问，不走知识库）
+ * - OPEN_CHAT      → REACT_AGENT（开放式提问，不自动检索，知识库检索与联网搜索作为工具由模型决定是否调用）
  * - DOCUMENT       → RETRIEVAL（当前文档问答，检索范围限定单文档，由执行器读取 selectedDocumentId）
- * - AUTO_DOCUMENT  → RETRIEVAL（自动知识问答，全库检索）
- * - 未传（旧客户端兼容）→ RETRIEVAL
- * 注意：clarification 步骤对问题过短的判定仍保留，但其结果会被 chatMode 覆盖（用户已明确选了模式）。
+ * - AUTO_DOCUMENT  → RETRIEVAL（自动选择知识域，依据不足时查全库）
+ * - 内部未传模式时保留第四步的澄清或检索判断，HTTP 默认 AUTO_DOCUMENT。
  */
 import { Injectable, Logger } from '@nestjs/common'
 import { ExecutionMode } from '@/common/enums/execution-mode'
@@ -62,7 +61,7 @@ export class PreparationOrchestrator {
     // 2. 子问题拆分（step 内部 emit 详见 payload：questions/skipped）
     await this.subQuestion.execute(ctx, emitter)
 
-    // 3. 知识域收缩（step 内部自己 emit skipped）
+    // 3. 先按问答模式确定检索范围，再由第五步选择执行器。
     await this.scopeShrink.execute(ctx, emitter)
 
     // 4. 歧义检测（规则判断：问题太短 → CLARIFICATION）
@@ -85,22 +84,12 @@ export class PreparationOrchestrator {
     }
     this.emitSafe(emitter, 'route', { mode: ctx.mode })
 
-    const plan: ConversationExecutionPlan = {
-      sessionId: ctx.sessionId,
-      question: ctx.question,
-      rewritten: ctx.rewritten,
-      subQuestions: ctx.subQuestions,
-      mode: ctx.mode,
-      chatMode: ctx.chatMode,
-      selectedDocumentId: ctx.selectedDocumentId,
-    }
-
     this.logger.log(
       `prepare: sessionId=${sessionId} mode=${ctx.mode} chatMode=${chatMode ?? '-'} ` +
       `rewrite="${ctx.question.slice(0, 20)}"→"${ctx.rewritten.slice(0, 20)}" ` +
       `subQ=${ctx.subQuestions.length}`,
     )
-    return plan
+    return { ...ctx }
   }
 
   /** emit 包装：任何异常都不应中断主链路 */

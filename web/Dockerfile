@@ -6,7 +6,7 @@
 
 # ---------- builder：编译 SPA ----------
 FROM node:22-bookworm-slim AS builder
-RUN corepack prepare pnpm@10.5.2 --output /usr/local/bin/pnpm
+RUN corepack enable && corepack prepare pnpm@10.5.2 --activate
 WORKDIR /app
 
 # 先 COPY 依赖清单（层缓存）

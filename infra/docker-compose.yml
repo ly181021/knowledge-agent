@@ -29,7 +29,8 @@ services:
       --character-set-server=utf8mb4
       --collation-server=utf8mb4_unicode_ci
     healthcheck:
-      test: ["CMD", "mysqladmin", "ping", "-h", "localhost", "-uroot", "-p${MYSQL_ROOT_PASSWORD:-root123}"]
+      # 首次建库时临时实例只开放本地 socket，等正式实例可用应用账号通过 TCP 查询后再迁移。
+      test: ["CMD-SHELL", 'MYSQL_PWD="$$MYSQL_PASSWORD" mysql --protocol=TCP -h 127.0.0.1 -u "$$MYSQL_USER" "$$MYSQL_DATABASE" -e "SELECT 1"']
       interval: 10s
       timeout: 5s
       retries: 10
@@ -50,7 +51,7 @@ services:
       - pg_data:/var/lib/postgresql/data
     # 启动后自动创建 vector 扩展（LangGraph PostgresSaver.setup() 也要建表，可后置）
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-knowledgeagent} -d ${POSTGRES_DB:-knowledgeagent}"]
+      test: ["CMD-SHELL", 'pg_isready -h 127.0.0.1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
       interval: 10s
       timeout: 5s
       retries: 10
@@ -75,7 +76,7 @@ services:
     image: minio/minio:latest
     container_name: knowledge-agent-minio
     restart: unless-stopped
-    environment:
+    environment: &minio-credentials
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:-minioadmin}
       MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:-minioadmin}
     ports:
@@ -98,13 +99,14 @@ services:
     depends_on:
       minio:
         condition: service_healthy
+    environment: *minio-credentials
     entrypoint:
       - /bin/sh
-      - -c
+      - -ec
       - |
-        mc alias set local http://minio:9000 ${MINIO_ROOT_USER:-minioadmin} ${MINIO_ROOT_PASSWORD:-minioadmin}
-        mc mb -p local/knowledge-agent-docs || true
-        mc anonymous set download local/knowledge-agent-docs || true
+        mc alias set local http://minio:9000 "$$MINIO_ROOT_USER" "$$MINIO_ROOT_PASSWORD"
+        mc mb --ignore-existing local/knowledge-agent-docs
+        mc anonymous set download local/knowledge-agent-docs
         echo "bucket knowledge-agent-docs ready"
 
   # Kafka broker（KRaft 单节点：一个进程同时兼任 controller 与 broker，无需 ZooKeeper）

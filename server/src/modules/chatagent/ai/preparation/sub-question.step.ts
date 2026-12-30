@@ -42,13 +42,17 @@ export class SubQuestionStep {
       // 尝试解析 JSON 数组
       const trimmed = text.trim()
       const match = trimmed.match(/\[.*\]/s)
-      if (match) {
-        const parsed = JSON.parse(match[0]) as string[]
-        ctx.subQuestions = parsed.slice(0, 4)
+      const subQuestions: unknown = match ? JSON.parse(match[0]) : null
+      // 先检查整组，再限制数量，避免路由和检索各自丢弃不同的无效项。
+      if (
+        Array.isArray(subQuestions) && subQuestions.length &&
+        subQuestions.every((question): question is string => typeof question === 'string' && !!question.trim())
+      ) {
+        ctx.subQuestions = subQuestions.slice(0, 4).map((question) => question.trim())
         this.logger.log(`subQuestion: split into ${ctx.subQuestions.length} sub-questions`)
         this.emitSafe(emitter, 'subQuestion', { questions: ctx.subQuestions, skipped: false })
       } else {
-        // LLM 返回了文本但未匹配到 JSON 数组 → 实际未拆分成功，回退单元素
+        // 没有可用拆题结果，统一使用改写或原题。
         ctx.subQuestions = [q]
         this.emitSafe(emitter, 'subQuestion', { questions: ctx.subQuestions, skipped: true })
       }

@@ -5,7 +5,12 @@ import { SubQuestionStep } from './sub-question.step'
 import { ScopeShrinkStep } from './scope-shrink.step'
 import { ExecutionMode } from '@/common/enums/execution-mode'
 import { ChatQueryMode } from '@/common/enums/chat-query-mode'
+import { PrismaService } from '@/prisma/prisma.service'
+import { LlmService } from '@/modules/infra/llm.provider'
 import type { ProgressEmitter, ProgressEvent } from '../progress-emitter'
+
+jest.mock('ai', () => ({ generateText: jest.fn().mockResolvedValue({ text: '' }) }))
+jest.mock('@/modules/chatagent/prompts/render', () => ({ renderPrompt: jest.fn(() => '改写问题') }))
 
 /**
  * 构造一个 spy emitter，记录所有 emit 调用
@@ -20,22 +25,21 @@ function makeSpyEmitter(): { emitter: ProgressEmitter; calls: ProgressEvent[] } 
 
 describe('PreparationOrchestrator', () => {
   let orchestrator: PreparationOrchestrator
-  let rewrite: RewriteStep
-  let subQuestion: SubQuestionStep
-  let scopeShrink: ScopeShrinkStep
-
   beforeEach(async () => {
-    // 用 mock 实例避免触发真实 LLM 调用
-    rewrite = { execute: jest.fn() } as unknown as RewriteStep
-    subQuestion = { execute: jest.fn() } as unknown as SubQuestionStep
-    scopeShrink = { execute: jest.fn() } as unknown as ScopeShrinkStep
-
     const moduleRef = await Test.createTestingModule({
       providers: [
-        PreparationOrchestrator,
-        { provide: RewriteStep, useValue: rewrite },
-        { provide: SubQuestionStep, useValue: subQuestion },
-        { provide: ScopeShrinkStep, useValue: scopeShrink },
+        PreparationOrchestrator, RewriteStep, SubQuestionStep, ScopeShrinkStep,
+        { provide: LlmService, useValue: { getChatModel: jest.fn() } },
+        { provide: PrismaService, useValue: {
+          $transaction: (queries: Promise<unknown>[]) => Promise.all(queries),
+          knowledgeScope: { findMany: async () => [
+            { id: 'a', name: '产品', topics: [] }, { id: 'b', name: '财务', topics: [] },
+          ] },
+          document: { findMany: async () => [
+            { id: 'd1', scopeId: 'a', topicId: null, title: '价格' },
+            { id: 'd2', scopeId: 'b', topicId: null, title: '收款' },
+          ] },
+        } },
       ],
     }).compile()
     orchestrator = moduleRef.get(PreparationOrchestrator)
@@ -45,19 +49,14 @@ describe('PreparationOrchestrator', () => {
     await expect(orchestrator.prepare('产品价格', 'sess-1')).resolves.toBeDefined()
   })
 
-  it('传 emitter 后，按顺序 emit 责任链各步骤（RETRIEVAL happy path）', async () => {
+  it('自动模式按顺序发射一次各步骤事件，执行计划透传第三步的候选范围', async () => {
     const { emitter, calls } = makeSpyEmitter()
-    const plan = await orchestrator.prepare('产品价格是多少', 'sess-1', emitter)
-    // 问题 ≥5 字符且非纯标点 → 走 RETRIEVAL 而非 CLARIFICATION
+    const plan = await orchestrator.prepare('产品 价格 是多少', 'sess-1', emitter, { chatMode: ChatQueryMode.AUTO_DOCUMENT })
     expect(plan.mode).toBe(ExecutionMode.RETRIEVAL)
-    expect(calls.some((c) => c.step === 'clarification')).toBe(false)
-    // 完整顺序断言：rewrite/subQuestion/scopeShrink 现下沉到 step 内部 emit，
-    // orchestrator.spec 用 mock step（{ execute: jest.fn }）不会触发 emit，
-    // 因此 spy 只捕获 orchestrator 直发的 route（RETRIEVAL happy path 无 clarification）
-    const steps = calls.map((c) => c.step)
-    expect(steps).toEqual(['route'])
-    const routeEvent = calls.find((c) => c.step === 'route')!
-    expect(routeEvent.payload).toEqual({ mode: ExecutionMode.RETRIEVAL })
+    expect(plan.scopeRoute).toMatchObject({ applied: true, documentIds: ['d1'] })
+    expect(calls.map((c) => c.step)).toEqual(['rewrite', 'subQuestion', 'scopeShrink', 'route'])
+    expect(calls[2].payload).toMatchObject({ applied: true, candidateDocuments: 1 })
+    expect(calls[3].payload).toEqual({ mode: ExecutionMode.RETRIEVAL })
   })
 
   it('emitter.emit 抛错时不中断 prepare', async () => {
@@ -76,6 +75,8 @@ describe('PreparationOrchestrator', () => {
   it('问题太短（<5字）时 emit clarification + route=CLARIFICATION', async () => {
     const { emitter, calls } = makeSpyEmitter()
     const plan = await orchestrator.prepare('价格', 'sess-1', emitter)
+    expect(calls.map((c) => c.step)).toEqual(['rewrite', 'subQuestion', 'scopeShrink', 'clarification', 'route'])
+    expect(plan.scopeRoute).toBeUndefined()
     const clarEvent = calls.find((c) => c.step === 'clarification')
     expect(clarEvent?.payload).toEqual({ mode: 'CLARIFICATION', reason: 'too_short' })
     expect(plan.mode).toBe(ExecutionMode.CLARIFICATION)

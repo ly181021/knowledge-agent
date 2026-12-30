@@ -2,6 +2,7 @@
  * TraceRecorder —— 全链路 trace +  trace/trace-recorder.ts
  * 在 chat 流程中写 trace 表
  * - startExchange: 建 ChatExchange
+ * - recordScopeRoute: 按问答 ID 异步记录自动知识路由明细
  * - recordRetrieval: 批量建 ChannelExecution + RetrievalResult
  * - recordModelUsage: 建 ChatModelUsageTrace
  * - finishExchange: 更新 ChatExchange.answer + durationMs
@@ -11,7 +12,19 @@ import { PrismaService } from '@/prisma/prisma.service'
 import type { Prisma } from '@prisma/client'
 import { ExecutionMode } from '@/common/enums/execution-mode'
 import type { ExecutorChannelStat, ExecutorChunkScore } from '@/modules/chatagent/ai/execution-plan'
+import type { ScopeRouteDecision, ScopeRouteReason } from '@/modules/chatagent/ai/preparation/scope-routing'
 import type { ProgressEvent } from '@/modules/chatagent/ai/progress-emitter'
+
+const SCOPE_ROUTE_STATUS: Record<ScopeRouteReason, string> = {
+  APPLIED: 'SUCCESS',
+  SHORT_QUERY: 'LOW_CONFIDENCE',
+  WEAK_MATCH: 'LOW_CONFIDENCE',
+  UNCOVERED_SUBQUERY: 'LOW_CONFIDENCE',
+  NO_CATALOG: 'FULL',
+  NO_CANDIDATES: 'FULL',
+  NO_REDUCTION: 'FULL',
+  ROUTE_ERROR: 'FAILED',
+}
 
 @Injectable()
 export class TraceRecorder {
@@ -31,6 +44,32 @@ export class TraceRecorder {
     })
     this.logger.debug(`startExchange: ${exchange.id} mode=${mode}`)
     return exchange.id
+  }
+
+  /** 每轮自动评估保留一份域评分，阶段摘要与明细共享问答 ID。 */
+  async recordScopeRoute(
+    exchangeId: string,
+    sessionId: string,
+    question: string,
+    rewritten: string,
+    decision: ScopeRouteDecision,
+  ): Promise<void> {
+    try {
+      await this.prisma.knowledgeRouteTrace.create({
+        data: {
+          type: 'primary',
+          traceId: exchangeId,
+          sessionId,
+          question,
+          rewriteQuestion: rewritten,
+          status: SCOPE_ROUTE_STATUS[decision.reason],
+          confidence: decision.confidence,
+          scopeScores: decision.scopeScores,
+        },
+      })
+    } catch (error) {
+      this.logger.warn(`知识路由明细写入失败，问答 ID=${exchangeId}，${error instanceof Error ? error.message : String(error)}`)
+    }
   }
 
   /** 批量建 ChannelExecution + RetrievalResult */

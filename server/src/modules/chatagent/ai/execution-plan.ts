@@ -4,6 +4,7 @@
  */
 import { ExecutionMode } from '@/common/enums/execution-mode'
 import { ChatQueryMode } from '@/common/enums/chat-query-mode'
+import type { ScopeRouteDecision } from './preparation/scope-routing'
 
 export interface ConversationExecutionPlan {
   sessionId: string
@@ -15,6 +16,8 @@ export interface ConversationExecutionPlan {
   chatMode?: ChatQueryMode
   // 当前文档问答模式下用户选中的文档 id（仅 chatMode=DOCUMENT 时有值）
   selectedDocumentId?: string
+  // 仅自动知识问答携带第三步的完整决策，检索器据此区分固定范围与可补查范围。
+  scopeRoute?: ScopeRouteDecision
 }
 
 /** 单通道执行统计（透传给 trace recorder） */

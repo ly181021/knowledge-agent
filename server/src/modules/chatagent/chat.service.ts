@@ -47,6 +47,18 @@ export class ChatService {
     // 确保 session 存在（前端传的 sessionId 可能还没入 DB）
     await this.ensureSession(sessionId)
 
+    // === 会话累计预检（ReAct 与单轮共用，请求入口） ===
+    // 放在存消息、建 exchange、责任链和检索之前：被拦的请求不再产生模型和向量化消耗
+    const sessionUsage = await this.trace.countSessionUsage(sessionId)
+    if (sessionUsage.modelCalls >= SESSION_MODEL_LIMIT || sessionUsage.toolCalls >= SESSION_TOOL_LIMIT) {
+      this.logger.warn(
+        `[limit] session=${sessionId} modelCalls=${sessionUsage.modelCalls}/${SESSION_MODEL_LIMIT} toolCalls=${sessionUsage.toolCalls}/${SESSION_TOOL_LIMIT}`,
+      )
+      // 用纯文本而不是 JSON 包装：此时流还没开始，前端 useChat 对非 2xx 响应直接把响应体文本作为错误弹出
+      res.status(429).type('text/plain; charset=utf-8').send('本会话调用已达上限，请新建会话')
+      return
+    }
+
     // 0. 先存用户消息（历史持久）
     await this.memory.append(sessionId, { role: 'user', content: question })
 
@@ -76,6 +88,11 @@ export class ChatService {
       selectedDocumentId,
     })
 
+    // 记录首轮的路由决定。后续检索即使补查，也只更新检索阶段的摘要。
+    if (chatMode === ChatQueryMode.AUTO_DOCUMENT && plan.scopeRoute) {
+      void this.trace.recordScopeRoute(exchangeId, sessionId, plan.question, plan.rewritten, plan.scopeRoute)
+    }
+
     // 2. 执行器分发（注入 emitter，retrieval 完成发 progress 帧 + 写 TraceStage）
     const executor = this.executors.of(plan.mode)
     const ctx = await executor.prepare(plan, emitter)
@@ -92,18 +109,6 @@ export class ChatService {
 
     // 5. 引用回传：citations 帧不在正文前发，移到 onFinishCallback 收尾时与 recommendations 按序发出
     // （前端按 回答 → 引用 → 推荐 顺序渲染；提前发会污染上一条气泡，空数组也发以便前端区分无引用与未结束）
-
-    // === 第三层熔断：会话累计预检（ReAct 与单轮共用，进 streamText 前） ===
-    const sessionUsage = await this.trace.countSessionUsage(sessionId)
-    if (sessionUsage.modelCalls >= SESSION_MODEL_LIMIT || sessionUsage.toolCalls >= SESSION_TOOL_LIMIT) {
-      this.logger.warn(
-        `[limit] session=${sessionId} modelCalls=${sessionUsage.modelCalls}/${SESSION_MODEL_LIMIT} toolCalls=${sessionUsage.toolCalls}/${SESSION_TOOL_LIMIT}`,
-      )
-      data.append({ type: 'error', value: '本会话调用已达上限，请新建会话' } as unknown as JSONValue)
-      data.close()
-      res.end()
-      return
-    }
 
     // 收尾逻辑单份，ReAct 自托管流与单轮路径共用：
     // (1) 推荐生成 (2) memory.append (3) recordModelUsage (4) finishExchange
@@ -205,10 +210,19 @@ export class ChatService {
         await this.pipeToResponse(result, res, data)
       } catch (e) {
         // 熔断兜底：onStepFinish 抛错（工具超限）会中断流且不触发 onFinish，这里补收尾：
-        // error 帧 + 记忆/用量/exchange 收尾（跳过推荐生成，不浪费 LLM 调用）
+        // 提示送达 + 结束响应 + 记忆/用量/exchange 收尾（跳过推荐生成，不浪费 LLM 调用）
         const msg = e instanceof Error ? e.message : String(e)
         this.logger.warn(`[react-agent] stream interrupted: ${msg}`)
-        data.append({ type: 'error', value: msg } as unknown as JSONValue)
+        // 不能再走 data.append：流中断后没人读 data 流，写进去的帧送不出去
+        if (res.headersSent) {
+          // 响应已开始（正文或进度帧已写出），状态码改不了，补一帧 error 再结束；
+          // 必须是 3: 错误帧：前端 useChat 只对它触发 onError，2: 数据帧只会进 data 数组
+          res.write(`3:${JSON.stringify(msg)}\n\n`)
+          res.end()
+        } else {
+          // 响应未开始（执行器建流时就抛错），直接返回 500 加纯文本
+          res.status(500).type('text/plain; charset=utf-8').send(msg)
+        }
         await onFinishCallback('', { promptTokens: 0, completionTokens: 0, totalTokens: 0 }, undefined, true)
       }
     } else {

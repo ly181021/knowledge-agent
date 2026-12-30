@@ -1,0 +1,48 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+
+# GITHUB_TOKEN 为运行时自动发放的临时令牌，推 GHCR 需显式声明 packages 写权限
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  images:
+    name: 构建并推送镜像（GHCR）
+    runs-on: ubuntu-latest
+    steps:
+      - name: 检出仓库代码
+        uses: actions/checkout@v4
+
+      - name: 登录 GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 提取 tag 版本号
+        id: meta
+        run: echo "version=${GITHUB_REF_NAME#v}" >> "$GITHUB_OUTPUT"
+
+      - name: 构建并推送 server 镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: ./server
+          target: runner
+          push: true
+          tags: |
+            ghcr.io/ly181021/knowledge-agent-server:${{ steps.meta.outputs.version }}
+            ghcr.io/ly181021/knowledge-agent-server:latest
+
+      - name: 构建并推送 web 镜像
+        uses: docker/build-push-action@v6
+        with:
+          context: ./web
+          push: true
+          tags: |
+            ghcr.io/ly181021/knowledge-agent-web:${{ steps.meta.outputs.version }}
+            ghcr.io/ly181021/knowledge-agent-web:latest

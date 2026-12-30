@@ -280,6 +280,7 @@ model ChatExchange {
   answer          String        @db.Text
   executionMode   ExecutionMode
   durationMs      Int?
+  createdAt       DateTime      @default(now()) // 问答发生时间（UTC）；看板按东八区自然日分桶、算峰值 QPS 用
   session         Session       @relation(fields: [sessionId], references: [id], onDelete: Cascade)
   traceStages     TraceStage[]
   retrievalResults RetrievalResult[]
@@ -288,6 +289,7 @@ model ChatExchange {
   toolTraces      ChatToolTrace[]
 
   @@index([sessionId])
+  @@index([createdAt])
 }
 
 model TraceStage {

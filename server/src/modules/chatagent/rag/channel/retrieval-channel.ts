@@ -18,7 +18,7 @@ export interface RetrievalChannel {
   /**
    * @param question 检索问题
    * @param topK 返回条数上限
-   * @param filterDocIds 限定文档 id 集合（当前文档问答模式用），为空/undefined 时不限制（全库）
+   * @param filterDocIds 手选文档或自动收缩的范围，非空时过滤，空数组和 undefined 沿用全库行为
    */
   retrieve(question: string, topK?: number, filterDocIds?: string[]): Promise<RetrievalResult[]>
 }

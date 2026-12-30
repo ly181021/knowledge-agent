@@ -3,14 +3,12 @@
  * 与后端 server/.../progress-emitter.ts 的 PrepareStep 保持同步（手抄，不共享包）
  */
 
-/** 责任链/执行器步骤名 */
-export type PrepareStep =
-  | 'rewrite'
-  | 'subQuestion'
-  | 'scopeShrink'
-  | 'clarification'
-  | 'route'
-  | 'retrieval'
+/** 同一轮问答中，责任链和执行器依次发出这些步骤，部分步骤可省略。 */
+export const THINKING_STEP_ORDER = [
+  'rewrite', 'subQuestion', 'scopeShrink', 'clarification', 'route', 'retrieval',
+] as const
+
+export type PrepareStep = typeof THINKING_STEP_ORDER[number]
 
 /** 单步思考过程（对应后端 progress data part 的 value） */
 export interface ThinkingStep {

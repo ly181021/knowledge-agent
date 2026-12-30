@@ -1,12 +1,15 @@
 /**
  * ReactAgentService —— ReAct 自托管流主体
+ * 只服务开放式提问（OPEN_CHAT → REACT_AGENT）；当前文档问答与自动知识问答在 RetrievalExecutor.prepare 里检索，
+ * 走 chat.service 的单轮 streamText，不经过这里，步数与工具次数上限对它们不生效
  * 组装 tools + maxSteps + onStepFinish/onFinish，调用 streamText 返回 StreamTextResult
  * - 收尾单份：onFinish 调 deps.onFinish（chat.service 注入的回调），不复制收尾
  * - 熔断：onStepFinish 计数超 MAX_TOOL_CALLS 抛错中断流，onFinish 不触发，由 chat.service 外层 try/catch 兜底收尾
- * - 累计：onFinish 的 usage 与 toolCalls 只含最后一步，这里自行累计全量（memory 落库需要完整工具调用记录）
+ * - 用量：onFinish 的 usage 已是多步累计值，直接透传
+ * - 工具调用：onFinish 的 toolCalls 只含最后一步，这里自行累计全量后随消息落库
  */
 import { Injectable, Logger } from '@nestjs/common'
-import { streamText, type JSONValue, type LanguageModelUsage, type StreamTextResult, type ToolCall } from 'ai'
+import { streamText, type JSONValue, type StreamTextResult, type ToolCall } from 'ai'
 // ConfigService 必须值导入：emitDecoratorMetadata 反射需要它在 design:paramtypes 里（type-only 导入会被擦除 → DI 解析失败）
 import { ConfigService } from '@nestjs/config'
 import { RagService } from '@/modules/chatagent/rag/rag.service'
@@ -34,7 +37,6 @@ export class ReactAgentService {
       ...(hasTavily ? createTavilyTools(this.config) : {}),
     }
     let toolCallCount = 0
-    const stepUsages: LanguageModelUsage[] = []
     const allToolCalls: ToolCall<string, unknown>[] = []
 
     const result = streamText({
@@ -46,11 +48,10 @@ export class ReactAgentService {
       ],
       tools,
       maxSteps: MAX_STEPS,
-      onStepFinish: async ({ toolCalls, usage }) => {
+      onStepFinish: async ({ toolCalls }) => {
         // 条件注册后 tools 类型推断含 undefined（webSearch 可选），先过滤窄化
         const calls = toolCalls.filter((tc): tc is NonNullable<typeof tc> => tc !== undefined)
         toolCallCount += calls.length
-        stepUsages.push(usage)
         allToolCalls.push(...calls)
 
         // 推工具状态帧给前端（fire-and-forget，data.append 是同步的）
@@ -69,17 +70,9 @@ export class ReactAgentService {
           throw new Error(`工具调用超限（单轮上限 ${MAX_TOOL_CALLS} 次），已熔断`)
         }
       },
-      onFinish: async ({ text }) => {
-        // onFinish 的 usage 只含最后一步，用累计值 + 全量 toolCalls 传给收尾回调
-        const totalUsage = stepUsages.reduce<LanguageModelUsage>(
-          (acc, u) => ({
-            promptTokens: (acc.promptTokens ?? 0) + (u.promptTokens ?? 0),
-            completionTokens: (acc.completionTokens ?? 0) + (u.completionTokens ?? 0),
-            totalTokens: (acc.totalTokens ?? 0) + (u.totalTokens ?? 0),
-          }),
-          { promptTokens: 0, completionTokens: 0, totalTokens: 0 },
-        )
-        await deps.onFinish(text, totalUsage, allToolCalls)
+      onFinish: async ({ text, usage }) => {
+        // usage 已是多步累计值，直接透传；toolCalls 只含最后一步，用累计的全量传给收尾回调
+        await deps.onFinish(text, usage, allToolCalls)
       },
     })
     return result

@@ -3,8 +3,20 @@
  */
 import { http } from './request'
 
+/** 峰值 QPS：所选范围内最忙的一分钟（范围内没有问答时为 null） */
+export interface PeakStat {
+  /** 那一分钟的问答数 ÷ 60 */
+  qps: number
+  requests: number
+  /** 那一分钟问答的平均耗时；都没记耗时时为 null */
+  avgDurationMs: number | null
+  /** 那一分钟的开始时间（ISO） */
+  at: string
+}
+
 export interface MetricsData {
-  tokenTrend: { date: string; tokens: number; qps: number }[]
+  tokenTrend: { date: string; tokens: number; requests: number }[]
+  peak: PeakStat | null
   topHitDocuments: { docId: string; docTitle: string; count: number }[]
   modeDistribution: { mode: string; count: number }[]
 }

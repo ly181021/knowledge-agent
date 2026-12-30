@@ -5,6 +5,7 @@ import type { ConversationExecutionPlan } from '../execution-plan'
 import type { ProgressEmitter, ProgressEvent } from '../progress-emitter'
 import { ExecutionMode } from '@/common/enums/execution-mode'
 import { ChatQueryMode } from '@/common/enums/chat-query-mode'
+import { BadRequestException } from '@nestjs/common'
 
 function makeSpyEmitter(): { emitter: ProgressEmitter; calls: ProgressEvent[] } {
   const calls: ProgressEvent[] = []
@@ -21,6 +22,9 @@ describe('RetrievalExecutor', () => {
         { channel: 'keyword', recalled: 5, accepted: 2, durationMs: 30 },
       ],
       results: [],
+      fallback: true,
+      fallbackQuestionIndexes: [0],
+      durationMs: 73,
     }
     const rag = { retrieve: jest.fn().mockResolvedValue(ragResult) } as unknown as RagService
     const memory = { load: jest.fn().mockResolvedValue([]) } as unknown as SummaryMemory
@@ -32,13 +36,21 @@ describe('RetrievalExecutor', () => {
       rewritten: '产品价格',
       subQuestions: ['产品价格'],
       mode: ExecutionMode.RETRIEVAL,
+      chatMode: ChatQueryMode.AUTO_DOCUMENT,
+      scopeRoute: {
+        applied: true, reason: 'APPLIED', confidence: 1, matchedKeywords: ['价格'],
+        scopeScores: [], documentIds: ['d1', 'd2'], durationMs: 4,
+      },
     }
     const { emitter, calls } = makeSpyEmitter()
     await executor.prepare(plan, emitter)
 
-    const retrievalEvent = calls.find((c) => c.step === 'retrieval')
-    expect(retrievalEvent).toBeDefined()
-    const payload = retrievalEvent!.payload
+    expect(rag.retrieve).toHaveBeenCalledWith('产品价格', ['产品价格'], { documentIds: ['d1', 'd2'], allowScopeFallback: true })
+    expect(calls).toHaveLength(1)
+    expect(calls[0].step).toBe('retrieval')
+    const payload = calls[0].payload
+    expect(payload).toMatchObject({ fallback: true, fallbackQuestionIndexes: [0], durationMs: 73 })
+    expect(payload).not.toHaveProperty('documentIds')
     // 显式断言 channel→name 字段重命名 + 完整 payload 形状
     expect(payload.channels).toEqual([
       expect.objectContaining({ name: 'vector', recalled: 8, accepted: 3, durationMs: 50 }),
@@ -69,7 +81,12 @@ describe('RetrievalExecutor', () => {
   })
 
   describe('chatMode 文档过滤透传', () => {
-    it('DOCUMENT 模式把 selectedDocumentId 作为 documentIds 传给 RagService', async () => {
+    const autoScopeRoute: NonNullable<ConversationExecutionPlan['scopeRoute']> = {
+      applied: true, reason: 'APPLIED', confidence: 1, matchedKeywords: [],
+      scopeScores: [], documentIds: ['自动候选'], durationMs: 1,
+    }
+
+    it('DOCUMENT 模式手选优先，忽略自动范围及补查权限', async () => {
       const rag = {
         retrieve: jest.fn().mockResolvedValue({ evidence: '', citations: [], channels: [], results: [] }),
       } as unknown as RagService
@@ -84,12 +101,30 @@ describe('RetrievalExecutor', () => {
         mode: ExecutionMode.RETRIEVAL,
         chatMode: ChatQueryMode.DOCUMENT,
         selectedDocumentId: 'doc-xyz',
+        scopeRoute: autoScopeRoute,
       }
       await executor.prepare(plan)
       expect(rag.retrieve).toHaveBeenCalledWith('产品价格', ['产品价格'], { documentIds: ['doc-xyz'] })
     })
 
-    it('AUTO_DOCUMENT / 未传 chatMode 时不传 documentIds（全库）', async () => {
+    it('内部计划缺少手选 ID 时直接拒绝', async () => {
+      const rag = { retrieve: jest.fn() } as unknown as RagService
+      const memory = { load: jest.fn() } as unknown as SummaryMemory
+      await expect(new RetrievalExecutor(rag, memory).prepare({
+        sessionId: 's1', question: 'q', rewritten: 'q', subQuestions: ['q'], mode: ExecutionMode.RETRIEVAL,
+        chatMode: ChatQueryMode.DOCUMENT, scopeRoute: autoScopeRoute,
+      })).rejects.toBeInstanceOf(BadRequestException)
+      expect(rag.retrieve).not.toHaveBeenCalled()
+      expect(memory.load).not.toHaveBeenCalled()
+    })
+
+    it.each([
+      { scenario: '旧计划', chatMode: undefined, scopeRoute: undefined },
+      { scenario: '内部未传模式', chatMode: undefined, scopeRoute: autoScopeRoute },
+      { scenario: '无决策', chatMode: ChatQueryMode.AUTO_DOCUMENT, scopeRoute: undefined },
+      { scenario: '未应用', chatMode: ChatQueryMode.AUTO_DOCUMENT, scopeRoute: { ...autoScopeRoute, applied: false } },
+      { scenario: '候选为空', chatMode: ChatQueryMode.AUTO_DOCUMENT, scopeRoute: { ...autoScopeRoute, documentIds: [] } },
+    ])('$scenario 走全库且关闭补查', async ({ chatMode, scopeRoute }) => {
       const rag = {
         retrieve: jest.fn().mockResolvedValue({ evidence: '', citations: [], channels: [], results: [] }),
       } as unknown as RagService
@@ -102,7 +137,7 @@ describe('RetrievalExecutor', () => {
         rewritten: 'q',
         subQuestions: ['q'],
         mode: ExecutionMode.RETRIEVAL,
-        chatMode: ChatQueryMode.AUTO_DOCUMENT,
+        chatMode, scopeRoute,
       }
       await executor.prepare(plan)
       expect(rag.retrieve).toHaveBeenCalledWith('q', ['q'], { documentIds: undefined })

@@ -32,6 +32,8 @@ cp .env.example .env
 | `LLM_KEY` | （空） | LLM API Key |
 | `LLM_MODEL` | `qwen-plus` | 对话模型 |
 | `EMBEDDING_MODEL` | `text-embedding-v4` | 向量化模型 |
+| `EMBEDDING_BASE_URL` | （空） | 可选。留空时沿用 `LLM_BASE_URL` |
+| `EMBEDDING_KEY` | （空） | 可选。优先使用嵌入密钥，留空且服务地址相同时才沿用 `LLM_KEY` |
 | `RAG_MIN_VECTOR_SIM` | `0.45` | 向量最低相似度阈值 |
 | `RAG_MIN_KEYWORD_SCORE` | `0.01` | 关键词最低 ts_rank 阈值 |
 | `PREVIEW_MODE_ENABLED` | `false` | 演示只读模式开关 |

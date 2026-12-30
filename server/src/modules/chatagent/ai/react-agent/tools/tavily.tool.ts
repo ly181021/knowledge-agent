@@ -1,6 +1,6 @@
 /**
  * tavily.tool.ts —— 联网搜索工具（ReAct 工具 2/2）
- * 手写 fetch 调 Tavily API（不装包），TAVILY_KEY 未配置时返回错误对象让模型感知。
+ * 手写 fetch 调 Tavily API（不装包）；TAVILY_KEY 未配置时调用方不注册本工具。
  */
 import { z } from 'zod'
 import type { ConfigService } from '@nestjs/config'
@@ -18,7 +18,6 @@ export function createTavilyTools(config: ConfigService) {
       parameters: z.object({ query: z.string().describe('搜索关键词') }),
       execute: async ({ query }: { query: string }) => {
         const key = config.get<string>('TAVILY_KEY')
-        if (!key) return { error: '联网搜索未配置（TAVILY_KEY 未设置）' }
         const baseUrl = config.get<string>('TAVILY_BASE_URL', 'https://api.tavily.com')
         const res = await fetch(`${baseUrl}/search`, {
           method: 'POST',

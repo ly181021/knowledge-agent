@@ -22,7 +22,7 @@ export const ChatBodySchema = z
         }),
       )
       .min(1, 'messages 至少 1 条'),
-    // 三种问答模式，默认 AUTO_DOCUMENT（全库 RAG，等价于改动前的行为）
+    // 默认 AUTO_DOCUMENT，候选知识域由服务端计算。
     chatMode: z.nativeEnum(ChatQueryMode).default(ChatQueryMode.AUTO_DOCUMENT),
     // 当前文档问答模式下用户选中的文档 id
     selectedDocumentId: z.string().optional(),

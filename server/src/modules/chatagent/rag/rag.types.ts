@@ -30,6 +30,12 @@ export interface ChunkScore {
   rank: number
 }
 
+/** 仅自动收缩产生的非空范围可显式开启补查。旧调用和手选文档默认固定范围。 */
+export interface RetrievalOptions {
+  documentIds?: string[]
+  allowScopeFallback?: boolean
+}
+
 /**
  * RAG 检索结果（含 channels + results 供 trace 记录）
  */
@@ -38,4 +44,9 @@ export interface RagResult {
   citations: Citation[]
   channels: ChannelStat[]
   results: ChunkScore[]
+  fallback: boolean
+  /** 实际放宽检索范围的子题下标，从 0 开始。补查仍为空时也记录。 */
+  fallbackQuestionIndexes: number[]
+  /** 包含补查、融合和父块提升的检索总耗时。 */
+  durationMs: number
 }

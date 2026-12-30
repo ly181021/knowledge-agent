@@ -6,7 +6,7 @@ import { Injectable, Logger } from '@nestjs/common'
 import { VectorChannel } from './channel/vector.channel'
 import { KeywordChannel } from './channel/keyword.channel'
 import type { RetrievalResult } from './channel/retrieval-channel'
-import type { Citation, RagResult, ChannelStat, ChunkScore } from './rag.types'
+import type { Citation, RagResult, ChannelStat, ChunkScore, RetrievalOptions } from './rag.types'
 import { PrismaService } from '@/prisma/prisma.service'
 
 /** RRF 常数 */
@@ -16,11 +16,16 @@ const FINAL_TOP_K = 5
 /** 总证据字符上限 */
 const TOTAL_EVIDENCE_MAX_CHARS = 5200
 /**
- * RRF 候选过滤阈值：chunk 至少在一个通道里 rank ≤ 此值才保留。
+ * RRF 候选过滤阈值：chunk 至少在一个通道里的零基排名小于此值才保留。
  * 防止多子问题场景下，一个在所有通道都排靠后的不相关 chunk
  * 因被多次错误召回而 RRF 分数累加放大、反超正确 chunk。
  */
 const RRF_MAX_RANK = 3
+
+/** 分数阈值已由通道过滤。补查与融合必须使用相同的排名门槛。 */
+function canParticipateInFusion(chunk: RetrievalResult): boolean {
+  return chunk.rank < RRF_MAX_RANK
+}
 
 @Injectable()
 export class RagService {
@@ -36,29 +41,38 @@ export class RagService {
    * 检索：支持单问题或多子问题
    * @param question 单个问题（向后兼容）
    * @param subQuestions 多个子问题，如有则每个子问题并行检索后合并
-   * @param options.documentIds 限定文档 id 集合（当前文档问答模式用），为空时全库
+   * @param options 首轮文档范围及按子题放宽一次的权限
    */
   async retrieve(
     question: string,
     subQuestions?: string[],
-    options?: { documentIds?: string[] },
+    options?: RetrievalOptions,
   ): Promise<RagResult> {
     const t0 = Date.now()
     const questions = subQuestions && subQuestions.length > 1 ? subQuestions : [question]
     const filterDocIds = options?.documentIds
+    const allowScopeFallback = options?.allowScopeFallback === true && !!filterDocIds?.length
+    const embeddingCache = allowScopeFallback ? new Map<string, Promise<number[]>>() : undefined
 
-    // 1. 每个子问题双通道并行
+    // 1. 各题独立决定是否放宽。两路都没有合格切块时，用补查结果替换首轮结果。
     const perQuestionResults = await Promise.all(
       questions.map(async (q) => {
-        const [vec, kw] = await Promise.all([
-          this.vectorChannel.retrieve(q, 8, filterDocIds),
-          this.keywordChannel.retrieve(q, 8, filterDocIds),
+        const retrieveBothChannels = (documentIds?: string[]) => Promise.all([
+          this.vectorChannel.retrieve(q, 8, documentIds, embeddingCache),
+          this.keywordChannel.retrieve(q, 8, documentIds),
         ])
-        return { vector: vec, keyword: kw }
+        let [vectorResults, keywordResults] = await retrieveBothChannels(filterDocIds)
+        const needsFallback = allowScopeFallback &&
+          !vectorResults.some(canParticipateInFusion) && !keywordResults.some(canParticipateInFusion)
+        if (needsFallback) {
+          [vectorResults, keywordResults] = await retrieveBothChannels()
+        }
+        return { vector: vectorResults, keyword: keywordResults, fallback: needsFallback }
       }),
     )
 
     // 2. 合并所有子问题的通道结果
+    const fallbackQuestionIndexes = perQuestionResults.flatMap((result, index) => result.fallback ? [index] : [])
     const allVector = perQuestionResults.flatMap((r) => r.vector)
     const allKeyword = perQuestionResults.flatMap((r) => r.keyword)
     const durationMs = Date.now() - t0
@@ -89,7 +103,6 @@ export class RagService {
 
     if (top.length === 0) {
       this.logger.warn(`RAG 无召回结果，question=${question.slice(0, 80)}`)
-      return { evidence: '', citations: [], channels, results }
     }
 
     // 7. 组装 evidence + citations（Parent-Child 提升 ：命中 child → 提升到 parent 大块，保证上下文完整）
@@ -119,7 +132,15 @@ export class RagService {
       `fused=${fused.length} final=${top.length}` +
       (filterDocIds ? ` docScope=${filterDocIds.length}` : ''),
     )
-    return { evidence, citations, channels, results }
+    return {
+      evidence,
+      citations,
+      channels,
+      results,
+      fallback: fallbackQuestionIndexes.length > 0,
+      fallbackQuestionIndexes,
+      durationMs: Date.now() - t0,
+    }
   }
 
   /**
@@ -155,10 +176,7 @@ export class RagService {
    * 防止所有通道都靠后但被多子问题累加放大的不相关 chunk 反超正确答案。
    */
   private rrfFuse(channels: RetrievalResult[][]): RetrievalResult[] {
-    // 先按通道过滤：每个 chunk 在该通道的 rank 必须 ≤ RRF_MAX_RANK 才计入本次融合
-    const filteredChannels = channels.map((channelResults) =>
-      channelResults.filter((r) => r.rank < RRF_MAX_RANK),
-    )
+    const filteredChannels = channels.map((channelResults) => channelResults.filter(canParticipateInFusion))
 
     const scoreMap = new Map<string, { result: RetrievalResult; score: number }>()
 

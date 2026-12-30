@@ -9,6 +9,15 @@ const props = defineProps<{
   data: { mode: string; count: number }[]
 }>()
 
+// 执行模式枚举值对应的中文名，用在图例和提示框里；三个常用模式的叫法与会话观测页的筛选项一致
+const MODE_LABELS: Record<string, string> = {
+  RETRIEVAL: '检索',
+  CLARIFICATION: '歧义澄清',
+  REACT_AGENT: '开放式提问',
+  GRAPH_ONLY: '图谱检索',
+  GRAPH_THEN_EVIDENCE: '图谱加证据',
+}
+
 const chartRef = ref<HTMLElement | null>(null)
 const option = ref<Record<string, unknown>>({})
 
@@ -23,7 +32,8 @@ function buildOption() {
       {
         type: 'pie',
         radius: '60%',
-        data: props.data.map((d) => ({ name: d.mode, value: d.count })),
+        // 库里出现枚举之外的新值时原样显示，不吞数据
+        data: props.data.map((d) => ({ name: MODE_LABELS[d.mode] ?? d.mode, value: d.count })),
         // ECharts 渲染于 Canvas，不解析 CSS 变量；色值须为实色
         itemStyle: { borderRadius: 6, borderColor: '#ffffff', borderWidth: 2 },
         label: { color: '#6b6258' },

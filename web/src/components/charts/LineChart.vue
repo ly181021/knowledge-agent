@@ -1,12 +1,12 @@
 <script setup lang="ts">
 /**
- * LineChart —— 折线图封装（Token/QPS 趋势）
+ * LineChart —— 折线图封装（Token/问答次数趋势）
  */
 import { ref, watch, type Ref } from 'vue'
 import { useEcharts } from '@/composables/useEcharts'
 
 const props = defineProps<{
-  data: { date: string; tokens: number; qps: number }[]
+  data: { date: string; tokens: number; requests: number }[]
 }>()
 
 const chartRef = ref<HTMLElement | null>(null)
@@ -18,16 +18,17 @@ function buildOption() {
   const AMBER = '#b8a080'
   option.value = {
     tooltip: { trigger: 'axis' },
-    legend: { data: ['Token 消耗', 'QPS'], textStyle: { color: '#6b6258' } },
-    grid: { left: '8%', right: '8%', bottom: '10%', top: '15%' },
+    legend: { data: ['Token 消耗', '问答次数'], textStyle: { color: '#6b6258' } },
+    // containLabel：Token 轴刻度到六位数时（"全部"范围）不被左边距裁掉
+    grid: { left: 8, right: '8%', bottom: '10%', top: '15%', containLabel: true },
     xAxis: { type: 'category', data: props.data.map((d) => d.date), axisLine: { lineStyle: { color: '#d4cab8' } }, axisLabel: { color: '#6b6258' } },
     yAxis: [
       { type: 'value', name: 'Token', splitLine: { lineStyle: { color: '#ece5d8' } }, axisLabel: { color: '#6b6258' }, nameTextStyle: { color: '#6b6258' } },
-      { type: 'value', name: 'QPS', splitLine: { show: false }, axisLabel: { color: '#6b6258' }, nameTextStyle: { color: '#6b6258' } },
+      { type: 'value', name: '次', splitLine: { show: false }, axisLabel: { color: '#6b6258' }, nameTextStyle: { color: '#6b6258' } },
     ],
     series: [
       { name: 'Token 消耗', type: 'line', data: props.data.map((d) => d.tokens), smooth: true, itemStyle: { color: TERRA }, lineStyle: { color: TERRA }, areaStyle: { color: 'rgba(196,123,90,0.08)' } },
-      { name: 'QPS', type: 'line', yAxisIndex: 1, data: props.data.map((d) => d.qps), smooth: true, itemStyle: { color: AMBER }, lineStyle: { color: AMBER } },
+      { name: '问答次数', type: 'line', yAxisIndex: 1, data: props.data.map((d) => d.requests), smooth: true, itemStyle: { color: AMBER }, lineStyle: { color: AMBER } },
     ],
   }
 }

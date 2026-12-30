@@ -21,6 +21,9 @@ test
 coverage
 **/coverage
 
+# 本地回放的问答、知识目录快照及检索报告
+prisma/demo-data/tmp/
+
 # 本地工具缓存（非项目文件，不进镜像）
 .impeccable
 **/.impeccable

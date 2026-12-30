@@ -20,26 +20,36 @@ export class VectorChannel implements RetrievalChannel {
     this.pgUrl = this.config.getOrThrow<string>('PG_URL')
   }
 
-  async retrieve(question: string, topK = 8, filterDocIds?: string[]): Promise<RetrievalResult[]> {
-    // 1. 问题转向量
-    const { embedding } = await embed({
-      model: this.llm.getEmbeddingModel(),
-      value: question,
-    })
+  async retrieve(
+    question: string,
+    topK = 8,
+    filterDocIds?: string[],
+    embeddingCache?: Map<string, Promise<number[]>>,
+  ): Promise<RetrievalResult[]> {
+    // 缓存由本轮检索持有，同题的并发查询和补查共用一次向量化。
+    let embeddingPromise = embeddingCache?.get(question)
+    if (!embeddingPromise) {
+      embeddingPromise = embed({
+        model: this.llm.getEmbeddingModel(),
+        value: question,
+      }).then(({ embedding }) => embedding)
+      embeddingCache?.set(question, embeddingPromise)
+    }
+    const embedding = await embeddingPromise
 
     // 2. pgvector cosine 查询 topK
-    //    filterDocIds 非空时限定文档范围（当前文档问答模式），参数化防注入
+    //    手选文档和自动收缩共用同一过滤条件。
     const { Client } = await import('pg')
     const client = new Client({ connectionString: this.pgUrl })
     await client.connect()
     try {
       const hasDocFilter = filterDocIds && filterDocIds.length > 0
-      // document_id 是 uuid 列，参数数组必须 cast uuid[]（否则报 operator does not exist: uuid = text）
+      // 由 document_id 列推断参数数组类型，兼容 uuid 和 varchar 两种表结构。
       const query = hasDocFilter
         ? `SELECT id, document_id, chunk_index, content,
                   1 - (embedding <=> $1::vector) AS similarity
            FROM document_chunks_vec
-           WHERE document_id = ANY($3::uuid[])
+           WHERE document_id = ANY($3)
            ORDER BY embedding <=> $1::vector
            LIMIT $2`
         : `SELECT id, document_id, chunk_index, content,

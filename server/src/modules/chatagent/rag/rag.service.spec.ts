@@ -9,8 +9,20 @@
  * 风格：手写 mock + 直接 new（与项目主流 spec 一致，避免 @nestjs/testing 触发副作用）。
  * rrfFuse 是 private，通过 retrieve 间接测——精心构造 channel 返回的 rank 数据来验证融合语义。
  */
+import { ConfigService } from '@nestjs/config'
+import { embed } from 'ai'
 import { RagService } from './rag.service'
+import { VectorChannel } from './channel/vector.channel'
 import type { RetrievalResult } from './channel/retrieval-channel'
+
+jest.mock('ai', () => ({ embed: jest.fn() }))
+jest.mock('pg', () => ({
+  Client: jest.fn(() => ({
+    connect: jest.fn(),
+    query: jest.fn().mockResolvedValue({ rows: [] }),
+    end: jest.fn(),
+  })),
+}))
 
 /** 构造一条 channel 返回结果（id 决定去重，rank 决定 RRF 分数与过滤） */
 function hit(id: string, rank: number, content = `content-${id}`, documentId = 'doc-1'): RetrievalResult {
@@ -136,6 +148,127 @@ describe('RagService', () => {
     expect(res.citations).toEqual([])
     expect(res.channels[0].accepted).toBe(0)
     expect(res.channels[1].accepted).toBe(0)
+    expect(res).toMatchObject({ fallback: false, fallbackQuestionIndexes: [] })
+    expect(res.durationMs).toBeGreaterThanOrEqual(0)
+    expect(prisma.documentChunk.findMany).not.toHaveBeenCalled()
+  })
+
+  describe('自动收缩后的逐题补查', () => {
+    const autoScopeOptions = { documentIds: ['doc-1'], allowScopeFallback: true }
+
+    it('首轮双空时只补查一次，仍为空也记录题号，跨请求独立生成向量', async () => {
+      const embedMock = jest.mocked(embed).mockResolvedValue({ embedding: [1, 0] } as never)
+      const vector = new VectorChannel({ getEmbeddingModel: jest.fn() } as never, new ConfigService({ PG_URL: 'mock' }))
+      const retrieveSpy = jest.spyOn(vector, 'retrieve')
+      const rag = new RagService(vector, keywordChannel as never, prisma as never)
+      keywordChannel.retrieve.mockResolvedValue([])
+
+      const result = await rag.retrieve('问题', undefined, autoScopeOptions)
+
+      expect(result).toMatchObject({ fallback: true, fallbackQuestionIndexes: [0], evidence: '', results: [] })
+      expect(result.durationMs).toBeGreaterThanOrEqual(0)
+      expect(retrieveSpy).toHaveBeenCalledTimes(2)
+      expect(retrieveSpy.mock.calls.map((call) => call[2])).toEqual([['doc-1'], undefined])
+      expect(keywordChannel.retrieve.mock.calls).toEqual([['问题', 8, ['doc-1']], ['问题', 8, undefined]])
+      expect(embedMock).toHaveBeenCalledTimes(1)
+
+      await rag.retrieve('问题', undefined, autoScopeOptions)
+      expect(embedMock).toHaveBeenCalledTimes(2)
+    })
+
+    it('仅补查两路排名都未过门槛的第二题，融合和统计只用替换后的结果', async () => {
+      vectorChannel.retrieve.mockResolvedValueOnce([hit('甲', 2)]).mockResolvedValue([])
+      keywordChannel.retrieve
+        .mockResolvedValueOnce([])
+        .mockResolvedValueOnce([hit('过低', 3)])
+        .mockResolvedValueOnce([hit('乙', 0, '补查资料', 'doc-2')])
+
+      const result = await service.retrieve('主问题', ['第一题', '第二题'], autoScopeOptions)
+
+      const expectedCalls = [
+        ['第一题', 8, ['doc-1']],
+        ['第二题', 8, ['doc-1']],
+        ['第二题', 8, undefined],
+      ]
+      expect(vectorChannel.retrieve.mock.calls.map((call) => call.slice(0, 3))).toEqual(expectedCalls)
+      expect(keywordChannel.retrieve.mock.calls).toEqual(expectedCalls)
+      expect(result).toMatchObject({
+        fallback: true,
+        fallbackQuestionIndexes: [1],
+        channels: [
+          { channel: 'vector', recalled: 1, accepted: 1 },
+          { channel: 'keyword', recalled: 1, accepted: 1 },
+        ],
+        results: [
+          { chunkId: 'chunk-乙', rrfScore: 1 / 60, accepted: true },
+          { chunkId: 'chunk-甲', rrfScore: 1 / 62, accepted: true },
+        ],
+      })
+      expect(result.evidence).toContain('补查资料')
+      expect(prisma.documentChunk.findMany).toHaveBeenCalledTimes(1)
+    })
+
+    it('仅关键词通道命中排名 2 的切块也可直接参与融合', async () => {
+      vectorChannel.retrieve.mockResolvedValue([])
+      keywordChannel.retrieve.mockResolvedValue([hit('甲', 2)])
+
+      const result = await service.retrieve('主问题', ['被忽略的单元素'], autoScopeOptions)
+
+      expect(result).toMatchObject({ fallback: false, fallbackQuestionIndexes: [], results: [{ rrfScore: 1 / 62 }] })
+      expect(vectorChannel.retrieve).toHaveBeenCalledTimes(1)
+      expect(keywordChannel.retrieve.mock.calls).toEqual([['主问题', 8, ['doc-1']]])
+    })
+
+    it('并发补查沿用原题序，同块跨题的分数贡献保留', async () => {
+      vectorChannel.retrieve.mockImplementation(async (query: string, _topK: number, documentIds?: string[]) => {
+        if (documentIds) return []
+        return [hit('合并', query === '第一题' ? 0 : 1)]
+      })
+      keywordChannel.retrieve.mockResolvedValue([])
+
+      const result = await service.retrieve('主问题', ['第一题', '第二题'], autoScopeOptions)
+
+      expect(result.fallbackQuestionIndexes).toEqual([0, 1])
+      expect(result.results).toMatchObject([{ rrfScore: 1 / 60 + 1 / 61 }])
+      expect(result.channels[0]).toMatchObject({ recalled: 2, accepted: 2 })
+      expect(vectorChannel.retrieve).toHaveBeenCalledTimes(4)
+      expect(keywordChannel.retrieve).toHaveBeenCalledTimes(4)
+      expect(result.citations).toHaveLength(1)
+    })
+
+    it.each([
+      { documentIds: ['doc-1'] },
+      { documentIds: ['doc-1'], allowScopeFallback: false },
+      { documentIds: [], allowScopeFallback: true },
+      { documentIds: undefined, allowScopeFallback: true },
+    ])('固定范围和首轮全库均不补查，参数 %j', async (options) => {
+      vectorChannel.retrieve.mockResolvedValue([])
+      keywordChannel.retrieve.mockResolvedValue([])
+
+      const result = await service.retrieve('问题', undefined, options)
+
+      expect(result).toMatchObject({ fallback: false, fallbackQuestionIndexes: [] })
+      expect(vectorChannel.retrieve).toHaveBeenCalledTimes(1)
+      expect(keywordChannel.retrieve.mock.calls).toEqual([['问题', 8, options.documentIds]])
+    })
+
+    it('首轮通道异常直接向上传播，避免误判为空召回', async () => {
+      vectorChannel.retrieve.mockRejectedValue(new Error('向量服务异常'))
+      keywordChannel.retrieve.mockResolvedValue([])
+
+      await expect(service.retrieve('问题', undefined, autoScopeOptions)).rejects.toThrow('向量服务异常')
+      expect(vectorChannel.retrieve).toHaveBeenCalledTimes(1)
+      expect(keywordChannel.retrieve).toHaveBeenCalledTimes(1)
+    })
+
+    it('补查通道异常直接向上传播，结束本轮检索', async () => {
+      vectorChannel.retrieve.mockResolvedValue([])
+      keywordChannel.retrieve.mockResolvedValueOnce([]).mockRejectedValueOnce(new Error('查询失败'))
+
+      await expect(service.retrieve('问题', undefined, autoScopeOptions)).rejects.toThrow('查询失败')
+      expect(vectorChannel.retrieve).toHaveBeenCalledTimes(2)
+      expect(keywordChannel.retrieve).toHaveBeenCalledTimes(2)
+    })
   })
 
   it('Parent-Child 提升：有 parentBlockId → evidence 用 parent content', async () => {
